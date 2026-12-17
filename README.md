@@ -28,6 +28,7 @@ js/leaderboard.js     рейтинг и история начислений
 js/admin.js           админка
 js/ui.js              DOM-хелперы, тосты, диалоги
 sql/init.sql          таблицы, view, RLS, grants, Realtime
+sql/migration_days.sql дни игры, подтверждения, штрафы (выполнять после init.sql)
 ```
 
 ## Локальный запуск
@@ -44,6 +45,7 @@ python3 -m http.server 8080
 
 1. Создайте проект на [supabase.com](https://supabase.com).
 2. Откройте **SQL Editor**, вставьте весь `sql/init.sql` и выполните. Скрипт можно запускать повторно.
+   Затем так же выполните `sql/migration_days.sql` (дни, подтверждения двумя игроками, штрафы).
 3. В **Project Settings → API** скопируйте Project URL и **publishable key** (или legacy `anon` key).
 4. Впишите их в `js/config.js`:
 

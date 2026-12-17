@@ -3,7 +3,10 @@ import { initTelegram, getTelegramUser, haptic } from './telegram.js';
 import { createLiveApi } from './supabase.js';
 import { createDemoApi, DEMO_ADMIN_IDS } from './demo.js';
 import { h, clear, avatar, toast, pointsFx, confirmDialog, plural } from './ui.js';
-import { renderQuests } from './quest-list.js';
+import { renderToday } from './quest-list.js';
+import { renderReview } from './review.js';
+import { subKey, confirmQueue, CONFIRMS_NEEDED } from './game.js';
+import { QUEST_MAP } from './quests.js';
 import { renderRoulette, isSpinning } from './roulette.js';
 import { renderLeaderboard, sortPlayers } from './leaderboard.js';
 import { renderAdmin } from './admin.js';
@@ -16,10 +19,14 @@ const state = {
     isAdmin: false,
     players: [],
     completed: new Set(),
+    creditedKeys: new Set(),
+    days: [],
+    dayQuests: new Map(),
+    submissions: [],
+    confirmations: [],
     adjustments: [],
     pending: new Set(),
-    tab: 'quests',
-    filters: { cat: 'all', status: 'all' },
+    tab: 'today',
     stale: false,
     realtimeDown: false,
     ready: false
@@ -33,7 +40,7 @@ let refreshSeq = 0;
 let pendingRender = false;
 let booting = false;
 
-const ctx = { state, render, refresh, complete: completeQuest, get api() { return api; } };
+const ctx = { state, render, refresh, submit: submitQuest, confirm: confirmSubmission, get api() { return api; } };
 
 // ───────────── экраны загрузки / ошибки ─────────────
 
@@ -59,13 +66,27 @@ function describeError(e) {
 // ───────────── загрузка данных ─────────────
 
 async function loadAll() {
-    const [players, completed, adjustments] = await Promise.all([
-        api.loadPlayers(),
-        api.loadCompleted(state.me.telegram_id),
-        api.loadAdjustments()
-    ]);
+    const [players, game, adjustments] = await Promise.all([api.loadPlayers(), api.loadGame(), api.loadAdjustments()]);
 
-    return { players, completed, adjustments };
+    return { players, game, adjustments };
+}
+
+function applyData(data) {
+    const { game } = data;
+
+    state.players = data.players;
+    state.adjustments = data.adjustments;
+    state.days = game.days;
+    state.submissions = game.submissions;
+    state.confirmations = game.confirmations;
+    state.creditedKeys = new Set(game.completed.map((c) => subKey(c.telegram_id, c.quest_id)));
+    state.completed = new Set(game.completed.filter((c) => c.telegram_id === state.me.telegram_id).map((c) => c.quest_id));
+
+    state.dayQuests = new Map();
+    for (const row of game.dayQuests) {
+        if (!state.dayQuests.has(row.day)) state.dayQuests.set(row.day, []);
+        state.dayQuests.get(row.day).push(row.quest_id);
+    }
 }
 
 async function refresh() {
@@ -75,9 +96,7 @@ async function refresh() {
         const data = await loadAll();
         if (seq !== refreshSeq) return;
 
-        state.players = data.players;
-        state.completed = new Set(data.completed);
-        state.adjustments = data.adjustments;
+        applyData(data);
         state.stale = false;
     } catch (e) {
         console.warn('Refresh failed', e);
@@ -111,50 +130,88 @@ function stopLiveUpdates() {
     unsubscribe = null;
 }
 
-// ───────────── выполнение задания ─────────────
+// ───────────── заявки и подтверждения ─────────────
 
-async function completeQuest(quest) {
-    if (state.completed.has(quest.id) || state.pending.has(quest.id)) return false;
+const DAY_ERRORS = { DAY_NOT_OPEN: 'День уже закрыт или ещё не открыт.' };
 
-    state.pending.add(quest.id);
+async function submitQuest(quest, day) {
+    const key = subKey(state.me.telegram_id, quest.id);
+    if (state.pending.has(key)) return false;
 
     const ok = await confirmDialog({
         title: 'Задание выполнено?',
-        lines: [`${quest.emoji} ${quest.title}`, `Награда: +${quest.points} очков`, 'Игра на доверии, не жульничай 😉'],
-        okText: 'Да, выполнено'
+        lines: [
+            `${quest.emoji} ${quest.title}`,
+            `Награда: +${quest.points} очков`,
+            `Очки пойдут в рейтинг после ${CONFIRMS_NEEDED} подтверждений от других игроков.`
+        ],
+        okText: 'Да, сделал'
     });
+    if (!ok) return false;
 
-    if (!ok) {
-        state.pending.delete(quest.id);
-        return false;
-    }
-
+    state.pending.add(key);
     render(true);
 
     let success = false;
 
     try {
-        await api.completeQuest(state.me.telegram_id, quest);
-        state.completed.add(quest.id);
+        await api.submitQuest(state.me.telegram_id, quest, day);
         success = true;
         haptic.success();
-        pointsFx(`+${quest.points}`);
+        toast('Отправлено на подтверждение', 'success');
     } catch (e) {
-        if (e.code === 'DUPLICATE') {
-            state.completed.add(quest.id);
-            toast('Это задание уже выполнено', 'error');
-        } else {
+        if (e.code === 'DUPLICATE') toast('Заявка уже отправлена', 'error');
+        else if (DAY_ERRORS[e.code]) toast(DAY_ERRORS[e.code], 'error');
+        else {
             console.error(e);
-            toast('Не удалось записать выполнение. Попробуй ещё раз.', 'error');
+            toast('Не удалось отправить. Попробуй ещё раз.', 'error');
         }
         haptic.error();
     } finally {
-        state.pending.delete(quest.id);
+        state.pending.delete(key);
     }
 
-    render(true);
-    if (success) await refresh();
+    await refresh();
+    return success;
+}
 
+async function confirmSubmission(sub) {
+    const key = `c:${subKey(sub.telegram_id, sub.quest_id)}`;
+    if (state.pending.has(key)) return false;
+
+    const quest = QUEST_MAP.get(sub.quest_id);
+    const owner = state.players.find((p) => p.telegram_id === sub.telegram_id);
+
+    const ok = await confirmDialog({
+        title: 'Подтвердить задание?',
+        lines: [`${owner?.name ?? 'Игрок'}: ${quest.emoji} ${quest.title}`, 'Подтверждай, только если видел выполнение своими глазами.'],
+        okText: 'Подтверждаю'
+    });
+    if (!ok) return false;
+
+    state.pending.add(key);
+    render(true);
+
+    let success = false;
+
+    try {
+        await api.confirmQuest(sub.telegram_id, sub.quest_id, state.me.telegram_id);
+        success = true;
+        haptic.success();
+        toast('Подтверждено', 'success');
+    } catch (e) {
+        if (e.code === 'DUPLICATE') toast('Ты уже подтвердил это задание', 'error');
+        else if (DAY_ERRORS[e.code]) toast(DAY_ERRORS[e.code], 'error');
+        else {
+            console.error(e);
+            toast('Не удалось подтвердить. Попробуй ещё раз.', 'error');
+        }
+        haptic.error();
+    } finally {
+        state.pending.delete(key);
+    }
+
+    await refresh();
     return success;
 }
 
@@ -246,19 +303,21 @@ async function switchDemoUser(id) {
     api.switchUser(id);
     state.me = api.currentUser();
     state.isAdmin = DEMO_ADMIN_IDS.includes(id);
-    if (state.tab === 'admin' && !state.isAdmin) state.tab = 'quests';
+    if (state.tab === 'admin' && !state.isAdmin) state.tab = 'today';
     await refresh();
 }
 
 const TABS = [
-    { id: 'quests', icon: '🎯', title: 'Задания' },
+    { id: 'today', icon: '🎯', title: 'Сегодня' },
     { id: 'roulette', icon: '🎰', title: 'Рулетка' },
+    { id: 'review', icon: '✅', title: 'Проверка' },
     { id: 'board', icon: '🏆', title: 'Рейтинг' },
     { id: 'admin', icon: '🛠️', title: 'Админка', adminOnly: true }
 ];
 
 function renderNav() {
     const nav = $('nav');
+    const queue = confirmQueue(state).length;
     clear(nav);
 
     nav.append(
@@ -279,7 +338,7 @@ function renderNav() {
                         }
                     },
                     h('span', { class: 'nav-icon' }, t.icon),
-                    h('span', null, t.title)
+                    h('span', null, t.id === 'review' && queue > 0 ? `${t.title} (${queue})` : t.title)
                 )
             )
         )
@@ -303,8 +362,9 @@ function render(force = false) {
     renderNav();
     clear(view);
 
-    if (state.tab === 'quests') renderQuests(view, ctx);
+    if (state.tab === 'today') renderToday(view, ctx);
     else if (state.tab === 'roulette') renderRoulette(view, ctx);
+    else if (state.tab === 'review') renderReview(view, ctx);
     else if (state.tab === 'board') renderLeaderboard(view, ctx);
     else if (state.tab === 'admin' && state.isAdmin) renderAdmin(view, ctx);
 
@@ -351,10 +411,7 @@ async function boot() {
             }
         }
 
-        const data = await loadAll();
-        state.players = data.players;
-        state.completed = new Set(data.completed);
-        state.adjustments = data.adjustments;
+        applyData(await loadAll());
         state.stale = false;
         state.ready = true;
 

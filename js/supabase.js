@@ -11,9 +11,30 @@ export function createLiveApi({ SUPABASE_URL, SUPABASE_KEY }) {
 
     let channel = null;
 
+    // Ошибки базы приводим к коду, который понимает интерфейс.
+    const wrap = (error) => {
+        if (error.code === '23505') {
+            const dup = new Error('DUPLICATE');
+            dup.code = 'DUPLICATE';
+            return dup;
+        }
+        for (const code of ['DAY_NOT_OPEN', 'DAY_NOT_PLANNED', 'ANOTHER_DAY_OPEN', 'NO_QUESTS']) {
+            if (String(error.message).includes(code)) {
+                const e = new Error(code);
+                e.code = code;
+                return e;
+            }
+        }
+        return error;
+    };
+
     const check = ({ data, error }) => {
-        if (error) throw error;
+        if (error) throw wrap(error);
         return data;
+    };
+
+    const fail = ({ error }) => {
+        if (error) throw wrap(error);
     };
 
     return {
@@ -40,24 +61,67 @@ export function createLiveApi({ SUPABASE_URL, SUPABASE_KEY }) {
             }));
         },
 
-        async loadCompleted(telegramId) {
-            const rows = check(await client.from('completed_quests').select('quest_id').eq('telegram_id', telegramId));
-            return rows.map((r) => r.quest_id);
+        async loadGame() {
+            const [days, dayQuests, submissions, confirmations, completed] = await Promise.all([
+                client.from('game_days').select('*').order('day'),
+                client.from('day_quests').select('*'),
+                client.from('submissions').select('*'),
+                client.from('confirmations').select('*'),
+                client.from('completed_quests').select('telegram_id, quest_id')
+            ]).then((all) => all.map(check));
+
+            return {
+                days,
+                dayQuests,
+                submissions: submissions.map((r) => ({ ...r, telegram_id: Number(r.telegram_id) })),
+                confirmations: confirmations.map((r) => ({
+                    ...r,
+                    telegram_id: Number(r.telegram_id),
+                    confirmer_id: Number(r.confirmer_id)
+                })),
+                completed: completed.map((r) => ({ telegram_id: Number(r.telegram_id), quest_id: r.quest_id }))
+            };
         },
 
-        async completeQuest(telegramId, quest) {
-            const { error } = await client
-                .from('completed_quests')
-                .insert({ telegram_id: telegramId, quest_id: quest.id, points: quest.points });
+        async submitQuest(telegramId, quest, day) {
+            fail(await client.from('submissions').insert({ telegram_id: telegramId, quest_id: quest.id, points: quest.points, day }));
+        },
 
-            if (error) {
-                if (error.code === '23505') {
-                    const dup = new Error('DUPLICATE');
-                    dup.code = 'DUPLICATE';
-                    throw dup;
-                }
-                throw error;
-            }
+        async confirmQuest(ownerId, questId, confirmerId) {
+            fail(await client.from('confirmations').insert({ telegram_id: ownerId, quest_id: questId, confirmer_id: confirmerId }));
+        },
+
+        // Админ засчитывает задание сам, минуя подтверждения игроков.
+        async adminApprove(ownerId, quest, day) {
+            const sub = await client
+                .from('submissions')
+                .insert({ telegram_id: ownerId, quest_id: quest.id, points: quest.points, day });
+            if (sub.error && sub.error.code !== '23505') fail(sub);
+
+            const done = await client
+                .from('completed_quests')
+                .insert({ telegram_id: ownerId, quest_id: quest.id, points: quest.points });
+            if (done.error && done.error.code !== '23505') fail(done);
+        },
+
+        async adminRevoke(ownerId, questId) {
+            fail(await client.rpc('admin_revoke', { p_telegram_id: ownerId, p_quest_id: questId }));
+        },
+
+        async setDayQuests(day, ids) {
+            fail(await client.rpc('set_day_quests', { p_day: day, p_ids: ids }));
+        },
+
+        async openDay(day) {
+            fail(await client.rpc('open_day', { p_day: day }));
+        },
+
+        async closeDay(day, adminId) {
+            return check(await client.rpc('close_day', { p_day: day, p_admin: adminId }));
+        },
+
+        async resetGame() {
+            fail(await client.rpc('reset_game'));
         },
 
         async loadAdjustments() {
@@ -76,7 +140,7 @@ export function createLiveApi({ SUPABASE_URL, SUPABASE_KEY }) {
 
             channel = client.channel('bukovel-main');
 
-            for (const table of ['players', 'completed_quests', 'score_adjustments']) {
+            for (const table of ['players', 'completed_quests', 'score_adjustments', 'game_days', 'day_quests', 'submissions', 'confirmations']) {
                 channel.on('postgres_changes', { event: '*', schema: 'public', table }, () => onChange(table));
             }
 
