@@ -5,6 +5,7 @@ import { createDemoApi, DEMO_ADMIN_IDS } from './demo.js';
 import { h, clear, avatar, toast, pointsFx, confirmDialog, plural } from './ui.js';
 import { renderToday } from './quest-list.js';
 import { renderReview } from './review.js';
+import { showRules } from './rules.js';
 import { subKey, confirmQueue, CONFIRMS_NEEDED } from './game.js';
 import { QUEST_MAP } from './quests.js';
 import { renderRoulette, isSpinning } from './roulette.js';
@@ -231,7 +232,14 @@ function renderHeader() {
 
     clear(head);
 
-    head.append(h('div', { class: 'app-name' }, CONFIG.APP_NAME));
+    head.append(
+        h(
+            'div',
+            { class: 'head-row' },
+            h('div', { class: 'app-name' }, CONFIG.APP_NAME),
+            h('button', { class: 'link', onclick: () => showRules() }, 'Правила')
+        )
+    );
 
     if (api.mode === 'demo') head.append(demoBar());
 
@@ -418,6 +426,7 @@ async function boot() {
         showScreen('app');
         render(true);
         startLiveUpdates();
+        showRules();
     } catch (e) {
         console.error('Boot failed', e);
         showError(...describeError(e));
