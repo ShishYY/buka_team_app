@@ -1,77 +1,62 @@
-import { CATEGORIES, QUESTS, categoryTitle } from './quests.js';
-import { h, plural } from './ui.js';
-import { haptic } from './telegram.js';
+import { QUEST_MAP, categoryTitle } from './quests.js';
+import { h } from './ui.js';
+import { openDay, dayQuestIds, questStatus, DAYS_TOTAL, CONFIRMS_NEEDED, PENALTY } from './game.js';
+import { subKey } from './game.js';
 
-const STATUSES = [
-    { id: 'all', title: 'Все' },
-    { id: 'todo', title: 'Не выполнено' },
-    { id: 'done', title: 'Выполнено' }
-];
-
-export function renderQuests(root, ctx) {
+export function renderToday(root, ctx) {
     const { state } = ctx;
-    const { cat, status } = state.filters;
+    const day = openDay(state);
 
-    const list = QUESTS.filter((q) => {
-        if (cat !== 'all' && q.category !== cat) return false;
-        const done = state.completed.has(q.id);
-        if (status === 'todo') return !done;
-        if (status === 'done') return done;
-        return true;
-    });
+    if (!day) {
+        const allClosed = state.days.length > 0 && state.days.every((d) => d.status === 'closed');
+        const emoji = allClosed ? '🏁' : '⏳';
+        const text = allClosed
+            ? 'Игра окончена. Итоги смотри во вкладке «Рейтинг».'
+            : 'Сегодняшние задания ещё не открыты. Админ запустит день, и они появятся здесь.';
 
-    const chip = (item, active, onClick) =>
-        h('button', { class: `chip${active ? ' active' : ''}`, onclick: onClick }, item.title);
+        root.append(h('div', { class: 'empty' }, h('div', { class: 'empty-emoji' }, emoji), text));
+        return;
+    }
+
+    const ids = dayQuestIds(state, day.day).filter((id) => QUEST_MAP.has(id));
+    const me = state.me.telegram_id;
+    const doneCount = ids.filter((id) => questStatus(state, me, id).kind === 'done').length;
 
     root.append(
+        h('h2', { class: 'section-title' }, `День ${day.day} из ${DAYS_TOTAL}`),
         h(
             'div',
-            { class: 'chips scroll-x' },
-            CATEGORIES.map((c) =>
-                chip(c, c.id === cat, () => {
-                    state.filters.cat = c.id;
-                    haptic.select();
-                    ctx.render(true);
-                })
-            )
-        ),
-        h(
-            'div',
-            { class: 'chips' },
-            STATUSES.map((s) =>
-                chip(s, s.id === status, () => {
-                    state.filters.status = s.id;
-                    haptic.select();
-                    ctx.render(true);
-                })
+            { class: 'card day-card' },
+            h('div', { class: 'day-progress' }, `${doneCount} из ${ids.length} засчитано`),
+            h('div', { class: 'progress' }, h('span', { style: `width:${ids.length ? (doneCount / ids.length) * 100 : 0}%` })),
+            h(
+                'p',
+                { class: 'note' },
+                `Нажми «Сделал», а двое других игроков подтвердят. Когда админ закроет день, за каждое незасчитанное задание будет штраф −${PENALTY}.`
             )
         )
     );
 
-    if (cat === 'alcohol' || cat === 'all') {
-        root.append(
-            h('p', { class: 'note' }, '🍹 Очки за алкогольные задания не зависят от количества выпитого. У каждого есть безалкогольная версия.')
-        );
+    if (state.players.length < CONFIRMS_NEEDED + 1) {
+        root.append(h('p', { class: 'form-error' }, `Для подтверждений нужно минимум ${CONFIRMS_NEEDED + 1} игрока. Пока подтвердить сможет только админ.`));
     }
 
-    if (list.length === 0) {
-        root.append(h('div', { class: 'empty' }, h('div', { class: 'empty-emoji' }, '🏔️'), 'Тут пока пусто. Поменяй фильтры.'));
-        return;
-    }
-
-    root.append(
-        h('div', { class: 'quest-count' }, `${list.length} ${plural(list.length, 'задание', 'задания', 'заданий')}`),
-        ...list.map((q) => questCard(q, ctx))
-    );
+    root.append(...ids.map((id) => questCard(QUEST_MAP.get(id), day.day, ctx)));
 }
 
-function questCard(quest, ctx) {
-    const done = ctx.state.completed.has(quest.id);
-    const pending = ctx.state.pending.has(quest.id);
+function questCard(quest, day, ctx) {
+    const me = ctx.state.me.telegram_id;
+    const status = questStatus(ctx.state, me, quest.id);
+    const busy = ctx.state.pending.has(subKey(me, quest.id));
+
+    let action;
+    if (status.kind === 'done') action = h('span', { class: 'done-mark' }, '✓ Засчитано');
+    else if (status.kind === 'pending') action = h('span', { class: 'wait-mark' }, `⏳ Ждёт подтверждений ${status.confirms}/${CONFIRMS_NEEDED}`);
+    else action = h('button', { class: 'btn primary small', disabled: busy, onclick: () => ctx.submit(quest, day) }, busy ? '…' : 'Сделал');
 
     return h(
         'article',
-        { class: `card quest${done ? ' done' : ''}` },
+        { class: `card quest${status.kind === 'done' ? ' done' : ''}` },
         h('div', { class: 'quest-emoji' }, quest.emoji),
         h(
             'div',
@@ -79,18 +64,7 @@ function questCard(quest, ctx) {
             h('div', { class: 'quest-head' }, h('h3', null, quest.title), h('span', { class: 'pts' }, `+${quest.points}`)),
             h('p', { class: 'desc' }, quest.description),
             quest.alt ? h('p', { class: 'alt' }, `Без алкоголя: ${quest.alt}`) : null,
-            h(
-                'div',
-                { class: 'quest-foot' },
-                h('span', { class: 'tag' }, categoryTitle(quest.category)),
-                done
-                    ? h('span', { class: 'done-mark' }, '✓ Выполнено')
-                    : h(
-                          'button',
-                          { class: 'btn primary small', disabled: pending, onclick: () => ctx.complete(quest) },
-                          pending ? '…' : 'Выполнено'
-                      )
-            )
+            h('div', { class: 'quest-foot' }, h('span', { class: 'tag' }, categoryTitle(quest.category)), action)
         )
     );
 }

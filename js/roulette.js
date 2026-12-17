@@ -1,4 +1,5 @@
-import { CATEGORIES, QUESTS } from './quests.js';
+import { QUESTS } from './quests.js';
+import { assignedQuestIds, questStatus, subKey } from './game.js';
 import { h, toast } from './ui.js';
 import { haptic } from './telegram.js';
 
@@ -6,7 +7,7 @@ const ITEM_W = 76;
 const STRIP_LEN = 36;
 const WIN_INDEX = 30;
 
-const rs = { cat: 'all', spinning: false, result: null };
+const rs = { spinning: false, result: null };
 
 export function isSpinning() {
     return rs.spinning;
@@ -14,12 +15,19 @@ export function isSpinning() {
 
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
+// В рулетке только «безумные» задания, не закреплённые за днями и ещё не отправленные мной.
+function wild(ctx) {
+    const assigned = assignedQuestIds(ctx.state);
+    return QUESTS.filter((q) => q.category === 'crazy' && !assigned.has(q.id));
+}
+
 function pool(ctx) {
-    return QUESTS.filter((q) => (rs.cat === 'all' || q.category === rs.cat) && !ctx.state.completed.has(q.id));
+    const me = ctx.state.me.telegram_id;
+    return wild(ctx).filter((q) => questStatus(ctx.state, me, q.id).kind === 'none');
 }
 
 export function renderRoulette(root, ctx) {
-    if (rs.result && ctx.state.completed.has(rs.result.id)) rs.result = null;
+    if (rs.result && questStatus(ctx.state, ctx.state.me.telegram_id, rs.result.id).kind !== 'none') rs.result = null;
 
     const available = pool(ctx);
     const win = h('div', { class: 'roulette-window' }, h('div', { class: 'roulette-marker' }));
@@ -33,28 +41,9 @@ export function renderRoulette(root, ctx) {
     );
 
     root.append(
-        h(
-            'div',
-            { class: 'chips scroll-x' },
-            CATEGORIES.map((c) =>
-                h(
-                    'button',
-                    {
-                        class: `chip${c.id === rs.cat ? ' active' : ''}`,
-                        disabled: rs.spinning,
-                        onclick: () => {
-                            rs.cat = c.id;
-                            rs.result = null;
-                            haptic.select();
-                            ctx.render(true);
-                        }
-                    },
-                    c.title
-                )
-            )
-        ),
+        h('p', { class: 'note center' }, 'Только самые дикие задания. Очки идут бонусом после двух подтверждений.'),
         win,
-        h('p', { class: 'note center' }, available.length ? `В барабане: ${available.length}` : 'В этой категории всё выполнено 🎉'),
+        h('p', { class: 'note center' }, available.length ? `В барабане: ${available.length}` : 'Все дикие задания уже взяты 🎉'),
         spinBtn
     );
 
@@ -62,7 +51,7 @@ export function renderRoulette(root, ctx) {
 }
 
 function resultCard(quest, ctx) {
-    const pending = ctx.state.pending.has(quest.id);
+    const pending = ctx.state.pending.has(subKey(ctx.state.me.telegram_id, quest.id));
 
     return h(
         'article',
@@ -91,13 +80,13 @@ function resultCard(quest, ctx) {
                     class: 'btn primary',
                     disabled: pending,
                     onclick: async () => {
-                        if (await ctx.complete(quest)) {
+                        if (await ctx.submit(quest, null)) {
                             rs.result = null;
                             ctx.render(true);
                         }
                     }
                 },
-                pending ? '…' : 'Выполнено'
+                pending ? '…' : 'Сделал'
             )
         )
     );
@@ -108,7 +97,7 @@ function spin(win, spinBtn, ctx) {
 
     const available = pool(ctx);
     if (available.length === 0) {
-        toast('Нет доступных заданий в этой категории', 'error');
+        toast('Нет доступных заданий', 'error');
         return;
     }
 
@@ -120,7 +109,7 @@ function spin(win, spinBtn, ctx) {
     haptic.tap();
 
     const winner = pick(available);
-    const filler = QUESTS.filter((q) => rs.cat === 'all' || q.category === rs.cat);
+    const filler = wild(ctx);
     const items = Array.from({ length: STRIP_LEN }, (_, i) => (i === WIN_INDEX ? winner : pick(filler)));
 
     const strip = h(
