@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#0e0f12">
+    <title>BUKOVEL: NO BRAKES</title>
+    <link rel="stylesheet" href="css/style.css">
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+    <div id="screen-loading" class="screen">
+        <div class="spinner"></div>
+        <p>Загружаем склон…</p>
+    </div>
+
+    <div id="screen-error" class="screen" hidden>
+        <div class="empty-emoji">🥶</div>
+        <h2 id="error-title"></h2>
+        <p id="error-text"></p>
+        <button id="retry-btn" class="btn primary">Повторить</button>
+    </div>
+
+    <div id="app" hidden>
+        <header id="head"></header>
+        <main id="view"></main>
+        <nav id="nav"></nav>
+    </div>
+
+    <div id="toasts"></div>
+    <div id="modal-root"></div>
+
+    <script type="module" src="js/app.js"></script>
+</body>
+</html>
