@@ -237,7 +237,7 @@ function renderHeader() {
             'div',
             { class: 'head-row' },
             h('div', { class: 'app-name' }, CONFIG.APP_NAME),
-            h('button', { class: 'link', onclick: () => showRules(state.me.telegram_id, true) }, 'Правила')
+            h('button', { class: 'link', onclick: () => showRules() }, 'Правила')
         )
     );
 
@@ -426,7 +426,7 @@ async function boot() {
         showScreen('app');
         render(true);
         startLiveUpdates();
-        showRules(state.me.telegram_id);
+        showRules();
     } catch (e) {
         console.error('Boot failed', e);
         showError(...describeError(e));

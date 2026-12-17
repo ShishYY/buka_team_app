@@ -2,31 +2,11 @@ import { h } from './ui.js';
 import { haptic } from './telegram.js';
 import { CONFIRMS_NEEDED, DAYS_TOTAL, PENALTY, QUESTS_PER_DAY } from './game.js';
 
-const storageKey = (telegramId) => `bukovel_rules_accepted_v1_${telegramId}`;
-
-function accepted(telegramId) {
-    try {
-        return localStorage.getItem(storageKey(telegramId)) === '1';
-    } catch (e) {
-        return false;
-    }
-}
-
-function remember(telegramId) {
-    try {
-        localStorage.setItem(storageKey(telegramId), '1');
-    } catch (e) {
-        /* хранилище недоступно: экран просто покажется снова */
-    }
-}
-
-// Показывает правила при первом входе игрока. Повторно открывается кнопкой «Правила» (force = true).
-export function showRules(telegramId, force = false) {
-    if (!force && accepted(telegramId)) return;
+// Показывается при каждом запуске приложения и по кнопке «Правила» в шапке.
+export function showRules() {
     if (document.getElementById('rules-screen')) return;
 
     const close = () => {
-        remember(telegramId);
         haptic.success();
         document.getElementById('rules-screen')?.remove();
         document.body.classList.remove('rules-open');
